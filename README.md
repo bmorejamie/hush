@@ -1,72 +1,64 @@
 # Hush
 
-Pauses whatever's playing while you dictate to an AI agent, and picks it back up when you stop.
+A quiet macOS menu bar app that pauses whatever's playing while you dictate to an AI agent, and resumes it when you stop.
 
-You're talking to Claude, ChatGPT or Gemini with music or a video going. Hush notices the mic turn on, pauses the media, and resumes it about a second after you finish. It only resumes what it paused, so a video you'd already stopped stays stopped.
+You're talking to Claude, ChatGPT, Gemini, or Antigravity with music or a video running. Hush sees the mic turn on, pauses playback right away, and picks it back up about a second after you finish. It only resumes what it paused, so anything you'd already stopped stays stopped.
 
-A tiny command-line tool for macOS. No account, no network, nothing leaves your Mac.
+No account, no network, nothing leaves your Mac.
 
-## What it pauses
-
-- Video and audio playing in Google Chrome tabs (YouTube, podcasts, anything with a `<video>` or `<audio>` element)
-- Music
-- Spotify (the app)
-
-## Requirements
-
-- macOS 14.2 or later (that's when macOS started reporting which apps are using the mic)
-- Xcode Command Line Tools, for `swiftc` (`xcode-select --install`)
-- For Chrome: **View › Developer › Allow JavaScript from Apple Events**
+<!-- ![Hush popover screenshot](docs/popover.png) -->
 
 ## Install
 
-```sh
-git clone https://github.com/<you>/hush.git
-cd hush
-./install.sh
-```
+1. Download `Hush-1.0.0.zip` from Releases and unzip it.
+2. Drag **Hush.app** into `/Applications` (or `~/Applications`).
+3. Open Hush — a quiet `speaker.slash` icon appears in your menu bar (no Dock icon).
 
-This builds Hush, copies it to `~/.local/bin/hush`, and starts it at login. The first time it pauses something, macOS asks whether Hush can control Chrome, Music or Spotify. Click OK.
+### First-run permissions
 
-To remove it: `./uninstall.sh`
+- **Chrome:** Turn on **View › Developer › Allow JavaScript from Apple Events** in Chrome. The first time Hush pauses a Chrome tab, macOS will ask whether Hush can control Google Chrome — click **OK**.
+- **Music / Spotify:** The first time Hush pauses Apple Music or Spotify, macOS will ask once for Automation permission — click **OK**.
+- **Microphone:** Hush does **not** request microphone access. It only reads macOS's Core Audio process state (macOS 14.2+) to see which app is using audio input.
+- **Unsigned build note:** Until Hush is notarized with an Apple Developer ID, macOS Gatekeeper may ask you to right-click → **Open** (or allow it in **System Settings › Privacy & Security**) on first launch.
+
+## What it pauses
+
+- **Chrome tabs** — any playing `<video>` or `<audio>` (YouTube, YouTube Music, podcasts, etc.). Hush tries the tab that held media last time first so pausing lands quickly even with dozens of tabs open, then sweeps remaining awake tabs and skips sleeping tabs.
+- **Music** — Apple Music app.
+- **Spotify** — Spotify desktop app.
+
+### Why explicit sources instead of "pause any audio"?
+
+macOS has no public API to pause an arbitrary playing app. Third-party access to the private `MediaRemote` framework broke in macOS 15.4, and simulating the hardware Play/Pause media key starts Apple Music whenever nothing is playing. Listing explicit players keeps Hush predictable and safe.
 
 ## Which apps count as dictation
 
-Hush acts when a **trigger app** starts using the microphone. Out of the box the triggers are Chrome, ChatGPT and Claude. Pick your own by passing bundle ID prefixes:
+On first launch, Hush checks `/Applications` and `~/Applications` and pre-fills known agent apps you have installed (Claude, ChatGPT, Gemini, Antigravity, Cursor, and Chrome for web agents). Toggle any app on or off, hover a row to remove it, or click **+ Add app…** to pick any app from `/Applications`.
+
+## Build from source
+
+Requires macOS 14.2+ and Xcode Command Line Tools (`xcode-select --install` — full Xcode is not required):
 
 ```sh
-./install.sh --trigger com.google.Chrome --trigger com.openai.chat
+make app       # builds and ad-hoc signs dist/Hush.app
+make install   # copies dist/Hush.app to ~/Applications/Hush.app
+make zip       # packages dist/Hush-1.0.0.zip
 ```
 
-To find an app's bundle ID, run `hush -v`, start dictating, and watch the `mic users:` line.
-
-## Options
-
-```
-hush [-v] [--trigger <bundle id prefix>]... [--grace <seconds>]
-
-  -v, --verbose   log what it sees and does
-  --trigger       an app whose mic use means "I'm dictating" (repeatable)
-  --grace         seconds to wait after the mic turns off before resuming (default 1.2)
-```
-
-The log lives at `~/Library/Logs/hush.log`.
-
-## How it works
-
-Four times a second, Hush asks Core Audio which processes are using audio input. When a trigger app shows up, it pauses media and notes exactly what it paused: Chrome elements get a `data-hush` mark, and Music or Spotify go on a list. When the trigger app lets go of the mic, Hush waits for the grace period, so a short pause mid-sentence doesn't restart your music, then resumes only what it paused.
-
-It's about 150 lines of Swift in one file: [`Sources/hush.swift`](Sources/hush.swift).
+Logs live at `~/Library/Logs/hush.log`.
 
 ## Limits
 
-- Only Chrome among browsers, for now. Safari, Arc and others are welcome as PRs.
-- Polling, not events. Four checks a second is cheap but not instant.
-- A trigger app that holds the mic open all the time (some do) will keep things paused. Leave that app out of your triggers.
+- Chrome only among browsers for now (Safari, Arc, and Brave are next).
+- Polling Core Audio four times a second is cheap, though not sub-frame instant.
+- If an app holds the mic open continuously even when you aren't dictating, toggle that app off in **Agents**.
 
 ## Next
 
-A menu bar version: on and off, add an agent from a list of running apps, and a short recent-activity view.
+- Custom menu bar icon (replacing the SF Symbol).
+- Safari, Arc, and Brave tab support.
+- Apple Developer signing & notarization (and optional Homebrew cask).
+- Optional pause-any-app fallback if Apple ships a public Now Playing control API.
 
 ## License
 

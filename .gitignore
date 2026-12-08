@@ -1,1 +1,5 @@
+.build/
+.swiftpm/
+dist/
 hush
+.DS_Store
