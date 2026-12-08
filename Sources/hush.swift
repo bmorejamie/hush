@@ -78,6 +78,7 @@ func isRunning(_ app: String) -> Bool {
 
 // Chrome: pause every playing <video>/<audio> and tag it so we resume exactly those.
 // Needs Chrome › View › Developer › "Allow JavaScript from Apple Events".
+// Sleeping or busy tabs can stall a script call for minutes, so each tab gets 1 second.
 let chromePause = """
 (function(){var n=0;document.querySelectorAll('video,audio').forEach(function(m){if(!m.paused&&!m.ended){m.pause();m.dataset.hush='1';n++;}});return n;})()
 """
@@ -93,7 +94,9 @@ func chromeRun(_ js: String) -> Int {
         repeat with w in windows
             repeat with t in tabs of w
                 try
-                    set total to total + (execute t javascript "\(escaped)")
+                    with timeout of 1 seconds
+                        set total to total + (execute t javascript "\(escaped)")
+                    end timeout
                 end try
             end repeat
         end repeat
