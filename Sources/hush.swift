@@ -85,33 +85,52 @@ let chromePause = """
 let chromeResume = """
 (function(){var n=0;document.querySelectorAll('[data-hush]').forEach(function(m){delete m.dataset.hush;m.play();n++;});return n;})()
 """
-func chromeRun(_ js: String) -> Int {
-    guard isRunning("Google Chrome") else { return 0 }
+// Tabs that didn't answer last time (asleep) are skipped for a while: a sleeping tab
+// isn't playing anything, and waiting on it is what made pausing slow.
+var sleepyTabs: [String: Date] = [:]   // tab id -> when it last timed out
+var hushedTabs: [String] = []          // tab ids where we paused media
+
+// Runs js in the given tabs (or every awake tab). Returns ids of tabs where js returned > 0.
+func chromeRun(_ js: String, only: [String]? = nil) -> [String] {
+    guard isRunning("Google Chrome") else { return [] }
+    sleepyTabs = sleepyTabs.filter { Date().timeIntervalSince($0.value) < 600 }
+    let skip = only == nil ? Array(sleepyTabs.keys) : []
+    let list = { (ids: [String]) in "{" + ids.map { "\"\($0)\"" }.joined(separator: ",") + "}" }
     let escaped = js.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
     let script = """
-    set total to 0
+    set onlyIds to \(list(only ?? []))
+    set skipIds to \(list(skip))
+    set hits to ""
+    set slow to ""
     tell application "Google Chrome"
         repeat with w in windows
             repeat with t in tabs of w
-                try
-                    with timeout of 1 seconds
-                        set total to total + (execute t javascript "\(escaped)")
-                    end timeout
-                end try
+                set tid to (id of t) as string
+                if (onlyIds is {} or onlyIds contains tid) and skipIds does not contain tid then
+                    try
+                        with timeout of 1 seconds
+                            if (execute t javascript "\(escaped)") > 0 then set hits to hits & tid & ","
+                        end timeout
+                    on error number n
+                        if n is -1712 then set slow to slow & tid & ","
+                    end try
+                end if
             end repeat
         end repeat
     end tell
-    return total
+    return hits & "|" & slow
     """
-    return Int(osa(script) ?? "0") ?? 0
+    let parts = (osa(script) ?? "|").components(separatedBy: "|")
+    let ids = { (s: String) in s.split(separator: ",").map(String.init) }
+    for t in ids(parts.count > 1 ? parts[1] : "") { sleepyTabs[t] = Date() }
+    return ids(parts[0])
 }
 
 var pausedApps: [String] = []     // native players we paused (Music, Spotify)
-var pausedChrome = 0
 
 func pauseAll() {
-    pausedChrome = chromeRun(chromePause)
-    if pausedChrome > 0 { log("paused \(pausedChrome) media element(s) in Google Chrome") }
+    hushedTabs = chromeRun(chromePause)
+    if !hushedTabs.isEmpty { log("paused media in \(hushedTabs.count) Chrome tab(s)") }
     for app in ["Music", "Spotify"] where isRunning(app) {
         if osa("tell application \"\(app)\" to return (player state as string)") == "playing" {
             osa("tell application \"\(app)\" to pause"); pausedApps.append(app); log("paused \(app)")
@@ -120,9 +139,9 @@ func pauseAll() {
 }
 
 func resumeAll() {
-    if pausedChrome > 0 { let n = chromeRun(chromeResume); log("resumed \(n) media element(s) in Google Chrome") }
+    if !hushedTabs.isEmpty { let n = chromeRun(chromeResume, only: hushedTabs); log("resumed media in \(n.count) Chrome tab(s)") }
     for app in pausedApps { osa("tell application \"\(app)\" to play"); log("resumed \(app)") }
-    pausedChrome = 0; pausedApps = []
+    hushedTabs = []; pausedApps = []
 }
 
 // ---------------------------------------------------------------- main loop (4 checks a second)
@@ -130,6 +149,10 @@ log("hush started; triggers: \(triggers.joined(separator: ", ")); grace \(grace)
 var lastUsers: [String] = []
 var dictating = false
 var releasedAt: Date?
+var lastProbe = Date.distantPast
+
+// While idle, find sleeping tabs ahead of time so the first pause is fast too.
+func probeTabs() { _ = chromeRun("0"); lastProbe = Date(); log("sleeping tabs: \(sleepyTabs.count)") }
 
 let timer = Timer(timeInterval: 0.25, repeats: true) { _ in
     let users = micUsers()
@@ -141,6 +164,8 @@ let timer = Timer(timeInterval: 0.25, repeats: true) { _ in
     } else if dictating {
         if releasedAt == nil { releasedAt = Date() }
         if Date().timeIntervalSince(releasedAt!) >= grace { dictating = false; releasedAt = nil; log("dictation ended"); resumeAll() }
+    } else if Date().timeIntervalSince(lastProbe) > 120 {
+        probeTabs()
     }
 }
 RunLoop.main.add(timer, forMode: .common)
