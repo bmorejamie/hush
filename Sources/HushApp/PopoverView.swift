@@ -3,6 +3,43 @@ import HushCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+private enum HushTheme {
+    // Matches Bass Lab / Capture purple family (#6B4FE0 .. #9A82FF)
+    static let accent = Color(red: 0x7C / 255.0, green: 0x5D / 255.0, blue: 0xF0 / 255.0)
+    static let accentLight = Color(red: 0x9A / 255.0, green: 0x82 / 255.0, blue: 0xFF / 255.0)
+}
+
+private struct HushSwitchStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 8) {
+            configuration.label
+            ZStack(alignment: configuration.isOn ? .trailing : .leading) {
+                Capsule(style: .continuous)
+                    .fill(configuration.isOn ? HushTheme.accent : Color.primary.opacity(0.14))
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(
+                                configuration.isOn ? HushTheme.accentLight.opacity(0.35) : Color.primary.opacity(0.12),
+                                lineWidth: 0.5
+                            )
+                    )
+                    .frame(width: 26, height: 15)
+
+                Circle()
+                    .fill(Color.white.opacity(configuration.isOn ? 0.98 : 0.78))
+                    .shadow(color: Color.black.opacity(0.25), radius: 1, x: 0, y: 0.5)
+                    .frame(width: 11, height: 11)
+                    .padding(2)
+            }
+            .animation(.easeInOut(duration: 0.14), value: configuration.isOn)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                configuration.isOn.toggle()
+            }
+        }
+    }
+}
+
 @MainActor
 final class PopoverUIState: ObservableObject {
     @Published var showChromeHelp: Bool
@@ -49,14 +86,13 @@ struct PopoverView: View {
                 Spacer()
                 Toggle("", isOn: $engine.isEnabled)
                     .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
+                    .toggleStyle(HushSwitchStyle())
             }
 
             HStack(spacing: 6) {
                 if engine.isHushing {
                     Circle()
-                        .fill(Color.primary)
+                        .fill(HushTheme.accentLight)
                         .frame(width: 5, height: 5)
                 }
                 Text(engine.statusText)
@@ -157,8 +193,7 @@ struct PopoverView: View {
                 set: { engine.toggleApp(id: app.id, enabled: $0) }
             ))
             .labelsHidden()
-            .toggleStyle(.switch)
-            .controlSize(.mini)
+            .toggleStyle(HushSwitchStyle())
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 4)
@@ -232,8 +267,7 @@ struct PopoverView: View {
             Spacer()
             Toggle("", isOn: isOn)
                 .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.mini)
+                .toggleStyle(HushSwitchStyle())
         }
         .padding(.vertical, 1)
     }
@@ -251,8 +285,7 @@ struct PopoverView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
-                .toggleStyle(.switch)
-                .controlSize(.mini)
+                .toggleStyle(HushSwitchStyle())
 
                 Spacer()
 
