@@ -6,7 +6,7 @@ You're talking to Claude, ChatGPT, Gemini, or Antigravity with music or a video 
 
 No account, no network, nothing leaves your Mac.
 
-<!-- ![Hush popover screenshot](docs/popover.png) -->
+<img src="docs/popover.png" alt="The Hush menu bar panel: a list of agent apps to watch and the players it pauses" width="300">
 
 ## Install
 
