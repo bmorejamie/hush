@@ -1,5 +1,7 @@
 # Hush
 
+<img src="docs/hero.jpg" alt="A small black robot with tape over its mouth, holding a finger to its lips, next to a studio microphone">
+
 A quiet macOS menu bar app that pauses whatever's playing while you dictate to an AI agent, and resumes it when you stop.
 
 You're talking to Claude, ChatGPT, Gemini, or Antigravity with music or a video running. Hush sees the mic turn on, pauses playback right away, and picks it back up about a second after you finish. It only resumes what it paused, so anything you'd already stopped stays stopped.
