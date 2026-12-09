@@ -12,7 +12,7 @@ No account, no network, nothing leaves your Mac.
 
 ## Install
 
-1. Download `Hush-1.0.0.zip` from Releases and unzip it.
+1. Download `Hush-1.0.1.zip` from Releases and unzip it.
 2. Drag **Hush.app** into `/Applications` (or `~/Applications`).
 3. Open Hush — a quiet monochrome robot icon appears in your menu bar (no Dock icon).
 
@@ -44,7 +44,7 @@ Requires macOS 14.2+ and Xcode Command Line Tools (`xcode-select --install` — 
 ```sh
 make app       # builds and ad-hoc signs dist/Hush.app
 make install   # copies dist/Hush.app to ~/Applications/Hush.app
-make zip       # packages dist/Hush-1.0.0.zip
+make zip       # packages dist/Hush-1.0.1.zip
 ```
 
 Logs live at `~/Library/Logs/hush.log`.

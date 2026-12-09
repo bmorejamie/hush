@@ -229,30 +229,32 @@ final class MediaController: @unchecked Sendable {
             set jsErr to ""
             tell application "Google Chrome"
                 repeat with w in windows
-                    set tList to every tab of w
-                    set idList to id of every tab of w
-                    repeat with i from 1 to count of idList
-                        set tid to (item i of idList) as string
-                        if (onlyIds is {} or onlyIds contains tid) and skipIds does not contain tid then
-                            set t to item i of tList
-                            set checked to checked & tid & ","
-                            try
-                                with timeout of 1 seconds
-                                    if (execute t javascript "\(escaped)") > 0 then
-                                        set u to URL of t
-                                        set ttl to title of t
-                                        set hits to hits & tid & "\u{1F}" & u & "\u{1F}" & ttl & "\u{1E}"
+                    try
+                        set tList to every tab of w
+                        set idList to id of every tab of w
+                        repeat with i from 1 to count of idList
+                            set tid to (item i of idList) as string
+                            if (onlyIds is {} or onlyIds contains tid) and skipIds does not contain tid then
+                                set t to item i of tList
+                                set checked to checked & tid & ","
+                                try
+                                    with timeout of 1 seconds
+                                        if (execute t javascript "\(escaped)") > 0 then
+                                            set u to URL of t
+                                            set ttl to title of t
+                                            set hits to hits & tid & "\u{1F}" & u & "\u{1F}" & ttl & "\u{1E}"
+                                        end if
+                                    end timeout
+                                on error errMsg number n
+                                    if n is -1712 then
+                                        set slow to slow & tid & ","
+                                    else if errMsg contains "JavaScript through AppleScript" or errMsg contains "Allow JavaScript" then
+                                        set jsErr to "JS_DISABLED"
                                     end if
-                                end timeout
-                            on error errMsg number n
-                                if n is -1712 then
-                                    set slow to slow & tid & ","
-                                else if errMsg contains "JavaScript through AppleScript" or errMsg contains "Allow JavaScript" then
-                                    set jsErr to "JS_DISABLED"
-                                end if
-                            end try
-                        end if
-                    end repeat
+                                end try
+                            end if
+                        end repeat
+                    end try
                 end repeat
             end tell
             return hits & "\u{1D}" & slow & "\u{1D}" & checked & "\u{1D}" & jsErr
@@ -367,10 +369,10 @@ final class MediaController: @unchecked Sendable {
         pausedApps = []
     }
 
-    func probeSleepingTabs(chrome: Bool) {
-        guard chrome && isRunning("Google Chrome") else { return }
-        _ = chromeRun("0")
-        logger.log("sleeping tabs: \(sleepyTabs.count)")
+    func clearSession() {
+        hushedTabs = []
+        hushedLabels = []
+        pausedApps = []
     }
 }
 
@@ -430,7 +432,8 @@ public final class HushEngine: ObservableObject {
     private let grace: TimeInterval = 1.2
     private var lastUsers: [String] = []
     private var releasedAt: Date?
-    private var lastProbe: Date = .distantPast
+    private var isAsleep: Bool = false
+    private var workspaceObservers: [NSObjectProtocol] = []
     private var activeAgentName: String?
     private var pausedLabels: [String] = []
     private var sessionToken: UInt64 = 0
@@ -479,6 +482,28 @@ public final class HushEngine: ObservableObject {
         let names = watchedApps.filter(\.enabled).map(\.id).joined(separator: ", ")
         logger.log("hush app started; triggers: \(names); grace \(grace)s")
 
+        registerSleepWakeObservers()
+        startPollTimer()
+    }
+
+    public func shutdown() {
+        pollTimer?.invalidate()
+        pollTimer = nil
+        for obs in workspaceObservers {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+        }
+        workspaceObservers.removeAll()
+        if isHushing {
+            let sem = DispatchSemaphore(value: 0)
+            engineQueue.async { [media] in
+                media.resumeAll()
+                sem.signal()
+            }
+            _ = sem.wait(timeout: .now() + 2.0)
+        }
+    }
+
+    private func startPollTimer() {
         pollTimer?.invalidate()
         let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
@@ -489,17 +514,57 @@ public final class HushEngine: ObservableObject {
         self.pollTimer = timer
     }
 
-    public func shutdown() {
+    private func registerSleepWakeObservers() {
+        guard workspaceObservers.isEmpty else { return }
+        let nc = NSWorkspace.shared.notificationCenter
+        let sleepObs = nc.addObserver(
+            forName: NSWorkspace.willSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleSystemSleep()
+            }
+        }
+        let wakeObs = nc.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleSystemWake()
+            }
+        }
+        workspaceObservers = [sleepObs, wakeObs]
+    }
+
+    private func handleSystemSleep() {
+        guard !isAsleep else { return }
+        isAsleep = true
         pollTimer?.invalidate()
         pollTimer = nil
         if isHushing {
-            let sem = DispatchSemaphore(value: 0)
+            sessionToken &+= 1
+            activeToken.set(0)
+            isHushing = false
+            releasedAt = nil
+            activeAgentName = nil
+            pausedLabels = []
+            updateStatusText()
             engineQueue.async { [media] in
-                media.resumeAll()
-                sem.signal()
+                media.clearSession()
             }
-            _ = sem.wait(timeout: .now() + 2.0)
         }
+        logger.log("system sleeping; paused polling")
+    }
+
+    private func handleSystemWake() {
+        guard isAsleep else { return }
+        isAsleep = false
+        lastUsers = []
+        releasedAt = nil
+        startPollTimer()
+        logger.log("system woke; resumed polling")
     }
 
     public func addApp(from url: URL) {
@@ -561,7 +626,7 @@ public final class HushEngine: ObservableObject {
     }
 
     private func tick() {
-        guard isEnabled else { return }
+        guard isEnabled, !isAsleep else { return }
 
         let users = MicProbe.activeMicBundleIDs()
         if users != lastUsers {
@@ -578,12 +643,6 @@ public final class HushEngine: ObservableObject {
             if releasedAt == nil { releasedAt = Date() }
             if Date().timeIntervalSince(releasedAt!) >= grace {
                 endHushing()
-            }
-        } else if Date().timeIntervalSince(lastProbe) > 120 {
-            lastProbe = Date()
-            let chromeOn = pauseChrome
-            engineQueue.async { [media] in
-                media.probeSleepingTabs(chrome: chromeOn)
             }
         }
     }
