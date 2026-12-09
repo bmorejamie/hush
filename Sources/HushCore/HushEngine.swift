@@ -381,6 +381,7 @@ public final class HushEngine: ObservableObject {
     private enum Keys {
         static let isEnabled = "hush.isEnabled"
         static let watchedApps = "hush.watchedApps"
+        static let seenKnownIDs = "hush.seenKnownIDs"
         static let pauseChrome = "hush.pauseChrome"
         static let pauseMusic = "hush.pauseMusic"
         static let pauseSpotify = "hush.pauseSpotify"
@@ -444,12 +445,26 @@ public final class HushEngine: ObservableObject {
         self.pauseMusic = ud.object(forKey: Keys.pauseMusic) == nil ? true : ud.bool(forKey: Keys.pauseMusic)
         self.pauseSpotify = ud.object(forKey: Keys.pauseSpotify) == nil ? true : ud.bool(forKey: Keys.pauseSpotify)
 
+        let discovered = KnownAgentDiscovery.discoverInstalled()
         if let data = ud.data(forKey: Keys.watchedApps),
-           let decoded = try? JSONDecoder().decode([WatchedApp].self, from: data) {
+           var decoded = try? JSONDecoder().decode([WatchedApp].self, from: data) {
+            var seen = Set(ud.stringArray(forKey: Keys.seenKnownIDs) ?? decoded.map(\.id))
+            var changed = false
+            for app in discovered where !seen.contains(app.id) {
+                seen.insert(app.id)
+                if !decoded.contains(where: { $0.id == app.id }) {
+                    decoded.append(app)
+                    changed = true
+                }
+            }
             self.watchedApps = decoded
+            ud.set(Array(seen), forKey: Keys.seenKnownIDs)
+            if changed, let updated = try? JSONEncoder().encode(decoded) {
+                ud.set(updated, forKey: Keys.watchedApps)
+            }
         } else {
-            let discovered = KnownAgentDiscovery.discoverInstalled()
             self.watchedApps = discovered
+            ud.set(discovered.map(\.id), forKey: Keys.seenKnownIDs)
             if let data = try? JSONEncoder().encode(discovered) {
                 ud.set(data, forKey: Keys.watchedApps)
             }

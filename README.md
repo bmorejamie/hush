@@ -12,7 +12,7 @@ No account, no network, nothing leaves your Mac.
 
 1. Download `Hush-1.0.0.zip` from Releases and unzip it.
 2. Drag **Hush.app** into `/Applications` (or `~/Applications`).
-3. Open Hush — a quiet `speaker.slash` icon appears in your menu bar (no Dock icon).
+3. Open Hush — a quiet monochrome robot icon appears in your menu bar (no Dock icon).
 
 ### First-run permissions
 
@@ -55,7 +55,7 @@ Logs live at `~/Library/Logs/hush.log`.
 
 ## Next
 
-- Custom menu bar icon (replacing the SF Symbol).
+- Refine custom menu bar icon and app icon.
 - Safari, Arc, and Brave tab support.
 - Apple Developer signing & notarization (and optional Homebrew cask).
 - Optional pause-any-app fallback if Apple ships a public Now Playing control API.

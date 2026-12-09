@@ -50,9 +50,11 @@ public enum KnownAgentDiscovery {
         Rule(priority: 40) { id, _ in id == "com.google.antigravity" || id.hasPrefix("com.google.antigravity-") },
         Rule(priority: 50) { id, name in
             id == "com.todesktop.230313mzl4w4u92"
+                || id.hasPrefix("com.anysphere.")
                 || id.lowercased().contains("cursor")
                 || name.localizedCaseInsensitiveContains("cursor")
         },
+        Rule(priority: 55) { id, _ in id == "com.nousresearch.hermes" },
         Rule(priority: 60) { id, _ in id == "com.google.Chrome" }
     ]
 

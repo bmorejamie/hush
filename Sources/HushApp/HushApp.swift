@@ -28,8 +28,7 @@ struct HushApp: App {
                     }
                 }
         } label: {
-            Image(systemName: engine.isHushing ? "speaker.slash.fill" : "speaker.slash")
-                .symbolRenderingMode(.monochrome)
+            Image(nsImage: MenuBarIcon.image(hushing: engine.isHushing))
                 .accessibilityLabel(engine.isHushing ? "Hush (paused media)" : "Hush")
         }
         .menuBarExtraStyle(.window)
