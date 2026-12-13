@@ -128,11 +128,12 @@ struct PopoverView: View {
                         agentRow(app)
                     }
                 }
-                if engine.watchedApps.count > 10 {
+                if engine.watchedApps.count > 14 {
                     ScrollView {
                         listContent
                     }
-                    .frame(maxHeight: 274)
+                    .scrollIndicators(.visible)
+                    .frame(maxHeight: 380)
                 } else {
                     listContent
                 }
