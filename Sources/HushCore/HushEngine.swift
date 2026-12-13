@@ -107,11 +107,16 @@ final class TokenBox: @unchecked Sendable {
 final class MediaController: @unchecked Sendable {
     private let logger: HushLogger
     private let chromePauseJS = """
-    (function(){var n=0;document.querySelectorAll('video,audio').forEach(function(m){if(!m.paused&&!m.ended){m.pause();m.dataset.hush='1';n++;}});return n;})()
+    (function(){var n=0,liveHost=/(^|\\.)twitch\\.tv$/i.test(location.hostname);document.querySelectorAll('video,audio').forEach(function(m){if(!m.paused&&!m.ended&&!m.muted&&m.volume>0){if(liveHost||!isFinite(m.duration)){m.muted=true;m.dataset.hush='mute';}else{m.pause();m.dataset.hush='pause';}n++;}});return n;})()
     """
     private let chromeResumeJS = """
-    (function(){var n=0;document.querySelectorAll('[data-hush]').forEach(function(m){delete m.dataset.hush;m.play();n++;});return n;})()
+    (function(){var n=0;document.querySelectorAll('[data-hush]').forEach(function(m){var mode=m.dataset.hush;delete m.dataset.hush;if(mode==='mute'){m.muted=false;}else{try{var p=m.play();if(p&&p.catch)p.catch(function(){});}catch(e){}}n++;});return n;})()
     """
+    private let mediaHosts = [
+        "youtube.com", "youtu.be", "twitch.tv", "spotify.com",
+        "soundcloud.com", "vimeo.com", "netflix.com", "podcasts.apple.com",
+        "bandcamp.com", "mixcloud.com"
+    ]
 
     private var sleepyTabs: [String: Date] = [:]     // tab ID -> last timeout
     private var lastMediaTabs: [String] = []         // tab IDs that held media last time (fast path!)
@@ -177,7 +182,7 @@ final class MediaController: @unchecked Sendable {
         guard isRunning("Google Chrome") else { return ([], []) }
 
         let now = Date()
-        sleepyTabs = sleepyTabs.filter { now.timeIntervalSince($0.value) < 600 }
+        sleepyTabs = sleepyTabs.filter { now.timeIntervalSince($0.value) < 1800 }
         let skip = only == nil ? Array(Set(Array(sleepyTabs.keys) + extraSkip)) : []
         let escaped = js
             .replacingOccurrences(of: "\\", with: "\\\\")
@@ -277,6 +282,7 @@ final class MediaController: @unchecked Sendable {
 
         let slowIDs = (sections.count > 1 ? sections[1] : "").split(separator: ",").map(String.init)
         for tid in slowIDs { sleepyTabs[tid] = Date() }
+        for hit in hitRecords { sleepyTabs.removeValue(forKey: hit.tabID) }
 
         let checkedIDs = (sections.count > 2 ? sections[2] : "").split(separator: ",").map(String.init)
         let jsFlag = sections.count > 3 ? sections[3] : ""
@@ -285,7 +291,51 @@ final class MediaController: @unchecked Sendable {
         return (hitRecords, checkedIDs)
     }
 
-    /// Stage 1: pause last-known media Chrome tab(s) (or active tabs) + Music/Spotify immediately.
+    /// Fast batch metadata read (~25 ms, never wakes sleeping tabs) to find active tabs + media-domain tabs.
+    private func chromePriorityTabIDs() -> [String] {
+        guard isRunning("Google Chrome") else { return [] }
+        let script = """
+        set out to ""
+        tell application "Google Chrome"
+            repeat with w in windows
+                try
+                    set actId to (id of active tab of w) as string
+                    set out to out & actId & "\u{1F}ACTIVE\u{1E}"
+                    set idList to id of every tab of w
+                    set urlList to URL of every tab of w
+                    repeat with i from 1 to count of idList
+                        set tid to (item i of idList) as string
+                        set u to (item i of urlList) as string
+                        set out to out & tid & "\u{1F}" & u & "\u{1E}"
+                    end repeat
+                end try
+            end repeat
+        end tell
+        return out
+        """
+        guard let raw = osa(script).output else { return [] }
+        let now = Date()
+        sleepyTabs = sleepyTabs.filter { now.timeIntervalSince($0.value) < 1800 }
+        var ordered: [String] = []
+        var seen = Set<String>()
+        func add(_ id: String) {
+            if !id.isEmpty, seen.insert(id).inserted { ordered.append(id) }
+        }
+        for id in lastMediaTabs { add(id) }
+        for rec in raw.split(separator: "\u{1E}") {
+            let cols = rec.split(separator: "\u{1F}", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            guard cols.count == 2 else { continue }
+            let tid = cols[0], val = cols[1].lowercased()
+            if val == "active" {
+                add(tid)
+            } else if sleepyTabs[tid] == nil && mediaHosts.contains(where: { val.contains($0) }) {
+                add(tid)
+            }
+        }
+        return ordered
+    }
+
+    /// Stage 1: pause last-known media tabs + active tabs + media-domain Chrome tabs (YouTube/Twitch/etc.) immediately.
     /// Returns checked Chrome tab IDs so Stage 2 can sweep only the remaining tabs.
     func pauseFast(
         chrome: Bool,
@@ -301,9 +351,10 @@ final class MediaController: @unchecked Sendable {
         let t0 = Date()
 
         if chrome && isRunning("Google Chrome") {
+            let priority = chromePriorityTabIDs()
             let res: (hits: [ChromeHit], checked: [String])
-            if !lastMediaTabs.isEmpty {
-                res = chromeRun(chromePauseJS, only: lastMediaTabs)
+            if !priority.isEmpty {
+                res = chromeRun(chromePauseJS, only: priority)
             } else {
                 res = chromeRun(chromePauseJS, activeOnly: true)
             }
