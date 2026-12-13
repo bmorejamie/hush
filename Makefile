@@ -1,5 +1,5 @@
 APP_NAME := Hush
-VERSION  := 1.0.2
+VERSION  := 1.0.3
 DIST     := dist
 APP_DIR  := $(DIST)/$(APP_NAME).app
 ZIP_FILE := $(DIST)/$(APP_NAME)-$(VERSION).zip
