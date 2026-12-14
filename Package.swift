@@ -14,6 +14,7 @@ let package = Package(
             linkerSettings: [
                 .linkedFramework("CoreAudio"),
                 .linkedFramework("AppKit"),
+                .linkedFramework("ScriptingBridge"),
                 .linkedFramework("ServiceManagement")
             ]
         ),

@@ -1,6 +1,7 @@
 import AppKit
 import CoreAudio
 import Foundation
+import ScriptingBridge
 import ServiceManagement
 
 // MARK: - Core Audio microphone process reader (does not open the mic; no NSMicrophoneUsageDescription needed)
@@ -79,6 +80,33 @@ final class HushLogger: @unchecked Sendable {
     }
 }
 
+// MARK: - ScriptingBridge Chrome interface (targets real GUI Chrome by PID, ignoring headless QA instances)
+
+@objc private protocol SBChromeTab {
+    @objc optional var id: Any { get }
+    @objc optional var URL: String { get }
+    @objc optional var title: String { get }
+    @objc optional func executeJavascript(_ javascript: String) -> Any
+}
+
+@objc private protocol SBChromeWindow {
+    @objc optional var activeTab: SBChromeTab { get }
+    @objc optional var tabs: SBElementArray { get }
+}
+
+@objc private protocol SBChromeApplication {
+    @objc optional var windows: SBElementArray { get }
+}
+
+private final class ChromeSBErrorDelegate: NSObject, SBApplicationDelegate {
+    var lastError: NSError?
+
+    func eventDidFail(_ event: UnsafePointer<AppleEvent>, withError error: Error) -> Any? {
+        lastError = error as NSError
+        return nil
+    }
+}
+
 // MARK: - Media controller (runs on background serial queue; never blocks main thread)
 
 struct ChromeHit {
@@ -148,10 +176,6 @@ final class MediaController: @unchecked Sendable {
         }
     }
 
-    private func asList(_ ids: [String]) -> String {
-        "{" + ids.map { "\"\($0)\"" }.joined(separator: ",") + "}"
-    }
-
     private func friendlyLabel(url: String, title: String) -> String {
         let lower = url.lowercased()
         if lower.contains("music.youtube.com") { return "YouTube Music" }
@@ -169,167 +193,169 @@ final class MediaController: @unchecked Sendable {
         return "Chrome"
     }
 
-    /// Runs JS in Chrome tabs using batch `id of every tab of w` for low IPC overhead.
-    /// - `only`: if non-nil, only runs in tabs whose ID is in `only`.
+    private func regularChromeProcesses() -> [NSRunningApplication] {
+        NSWorkspace.shared.runningApplications
+            .filter { $0.bundleIdentifier == "com.google.Chrome" && $0.activationPolicy == .regular }
+            .sorted { ($0.launchDate ?? .distantFuture) < ($1.launchDate ?? .distantFuture) }
+    }
+
+    private func chromeTabKey(pid: pid_t, rawID: Any?) -> String? {
+        guard let rawID else { return nil }
+        let s = "\(rawID)".trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty, s != "<null>" else { return nil }
+        return "\(pid):\(s)"
+    }
+
+    private func numericHitCount(_ result: Any?) -> Int {
+        if let n = result as? NSNumber { return n.intValue }
+        if let i = result as? Int { return i }
+        if let d = result as? Double { return Int(d) }
+        if let s = result as? String, let i = Int(s) { return i }
+        return 0
+    }
+
+    private func inspectSBError(_ err: NSError, tabKey: String?) {
+        if err.code == -1712 {
+            if let tabKey { sleepyTabs[tabKey] = Date() }
+            return
+        }
+        let info = "\(err.localizedDescription) \(err.userInfo)"
+        if info.contains("JavaScript through AppleScript") || info.contains("Allow JavaScript") {
+            lastChromeJSError = true
+        } else if err.code == -1743 {
+            logger.log("chrome automation denied (-1743): \(err.localizedDescription)")
+        } else {
+            logger.log("chrome sb error (\(err.code)): \(err.localizedDescription)")
+        }
+    }
+
+    /// Runs JS in real GUI Chrome tabs via PID-targeted ScriptingBridge (immune to headless/QA Chrome processes).
+    /// - `only`: if non-nil, only runs in tabs whose `"<pid>:<tabID>"` key is in `only`.
     /// - `activeOnly`: if true (and `only == nil`), only checks the active tab of each window.
-    /// - `extraSkip`: additional tab IDs already checked in an earlier stage.
+    /// - `extraSkip`: additional tab keys already checked in an earlier stage.
     private func chromeRun(
         _ js: String,
         only: [String]? = nil,
         activeOnly: Bool = false,
         extraSkip: [String] = []
     ) -> (hits: [ChromeHit], checked: [String]) {
-        guard isRunning("Google Chrome") else { return ([], []) }
+        let chromes = regularChromeProcesses()
+        guard !chromes.isEmpty else { return ([], []) }
 
         let now = Date()
         sleepyTabs = sleepyTabs.filter { now.timeIntervalSince($0.value) < 1800 }
-        let skip = only == nil ? Array(Set(Array(sleepyTabs.keys) + extraSkip)) : []
-        let escaped = js
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
+        let onlySet = only.map(Set.init)
+        let skipSet = only == nil ? Set(Array(sleepyTabs.keys) + extraSkip) : Set<String>()
 
-        let script: String
-        if activeOnly && only == nil {
-            script = """
-            set skipIds to \(asList(skip))
-            set hits to ""
-            set slow to ""
-            set checked to ""
-            set jsErr to ""
-            tell application "Google Chrome"
-                repeat with w in windows
-                    try
-                        set t to active tab of w
-                        set tid to (id of t) as string
-                        if skipIds does not contain tid then
-                            set checked to checked & tid & ","
-                            try
-                                with timeout of 1 seconds
-                                    if (execute t javascript "\(escaped)") > 0 then
-                                        set u to URL of t
-                                        set ttl to title of t
-                                        set hits to hits & tid & "\u{1F}" & u & "\u{1F}" & ttl & "\u{1E}"
-                                    end if
-                                end timeout
-                            on error errMsg number n
-                                if n is -1712 then
-                                    set slow to slow & tid & ","
-                                else if errMsg contains "JavaScript through AppleScript" or errMsg contains "Allow JavaScript" then
-                                    set jsErr to "JS_DISABLED"
-                                end if
-                            end try
-                        end if
-                    end try
-                end repeat
-            end tell
-            return hits & "\u{1D}" & slow & "\u{1D}" & checked & "\u{1D}" & jsErr
-            """
-        } else {
-            script = """
-            set onlyIds to \(asList(only ?? []))
-            set skipIds to \(asList(skip))
-            set hits to ""
-            set slow to ""
-            set checked to ""
-            set jsErr to ""
-            tell application "Google Chrome"
-                repeat with w in windows
-                    try
-                        set tList to every tab of w
-                        set idList to id of every tab of w
-                        repeat with i from 1 to count of idList
-                            set tid to (item i of idList) as string
-                            if (onlyIds is {} or onlyIds contains tid) and skipIds does not contain tid then
-                                set t to item i of tList
-                                set checked to checked & tid & ","
-                                try
-                                    with timeout of 1 seconds
-                                        if (execute t javascript "\(escaped)") > 0 then
-                                            set u to URL of t
-                                            set ttl to title of t
-                                            set hits to hits & tid & "\u{1F}" & u & "\u{1F}" & ttl & "\u{1E}"
-                                        end if
-                                    end timeout
-                                on error errMsg number n
-                                    if n is -1712 then
-                                        set slow to slow & tid & ","
-                                    else if errMsg contains "JavaScript through AppleScript" or errMsg contains "Allow JavaScript" then
-                                        set jsErr to "JS_DISABLED"
-                                    end if
-                                end try
-                            end if
-                        end repeat
-                    end try
-                end repeat
-            end tell
-            return hits & "\u{1D}" & slow & "\u{1D}" & checked & "\u{1D}" & jsErr
-            """
+        var hits: [ChromeHit] = []
+        var checked: [String] = []
+        var sawJSError = false
+
+        for app in chromes {
+            let pid = app.processIdentifier
+            if let onlySet, !onlySet.contains(where: { $0.hasPrefix("\(pid):") }) {
+                continue
+            }
+            guard let sb = SBApplication(processIdentifier: pid) else { continue }
+            let errDelegate = ChromeSBErrorDelegate()
+            sb.delegate = errDelegate
+            sb.timeout = 60 // 1 second (1/60s ticks)
+
+            let chrome = unsafeBitCast(sb, to: SBChromeApplication.self)
+            guard let windows = chrome.windows else { continue }
+
+            for w in windows {
+                let win = unsafeBitCast(w as AnyObject, to: SBChromeWindow.self)
+
+                if activeOnly && onlySet == nil {
+                    guard let tab = win.activeTab,
+                          let key = chromeTabKey(pid: pid, rawID: tab.id),
+                          !skipSet.contains(key) else { continue }
+                    checked.append(key)
+                    errDelegate.lastError = nil
+                    let res = tab.executeJavascript?(js)
+                    if let err = errDelegate.lastError {
+                        inspectSBError(err, tabKey: key)
+                        if lastChromeJSError { sawJSError = true }
+                    } else if numericHitCount(res) > 0 {
+                        sleepyTabs.removeValue(forKey: key)
+                        let url = tab.URL ?? ""
+                        let title = tab.title ?? ""
+                        hits.append(ChromeHit(tabID: key, label: friendlyLabel(url: url, title: title)))
+                    }
+                    continue
+                }
+
+                guard let tabs = win.tabs else { continue }
+                let rawIDs = tabs.array(byApplying: NSSelectorFromString("id"))
+                let count = min(tabs.count, rawIDs.count)
+                for i in 0..<count {
+                    guard let key = chromeTabKey(pid: pid, rawID: rawIDs[i]) else { continue }
+                    if let onlySet, !onlySet.contains(key) { continue }
+                    if skipSet.contains(key) { continue }
+
+                    let tab = unsafeBitCast(tabs.object(at: i) as AnyObject, to: SBChromeTab.self)
+                    checked.append(key)
+                    errDelegate.lastError = nil
+                    let res = tab.executeJavascript?(js)
+                    if let err = errDelegate.lastError {
+                        inspectSBError(err, tabKey: key)
+                        if lastChromeJSError { sawJSError = true }
+                    } else if numericHitCount(res) > 0 {
+                        sleepyTabs.removeValue(forKey: key)
+                        let url = tab.URL ?? ""
+                        let title = tab.title ?? ""
+                        hits.append(ChromeHit(tabID: key, label: friendlyLabel(url: url, title: title)))
+                    }
+                }
+            }
         }
 
-        let (raw, _) = osa(script)
-        guard let raw else { return ([], []) }
-        let sections = raw.components(separatedBy: "\u{1D}")
-
-        let hitRecords = (sections.count > 0 ? sections[0] : "")
-            .split(separator: "\u{1E}")
-            .compactMap { rec -> ChromeHit? in
-                let cols = rec.split(separator: "\u{1F}", omittingEmptySubsequences: false).map(String.init)
-                guard let tid = cols.first, !tid.isEmpty else { return nil }
-                let url = cols.count > 1 ? cols[1] : ""
-                let ttl = cols.count > 2 ? cols[2] : ""
-                return ChromeHit(tabID: tid, label: friendlyLabel(url: url, title: ttl))
-            }
-
-        let slowIDs = (sections.count > 1 ? sections[1] : "").split(separator: ",").map(String.init)
-        for tid in slowIDs { sleepyTabs[tid] = Date() }
-        for hit in hitRecords { sleepyTabs.removeValue(forKey: hit.tabID) }
-
-        let checkedIDs = (sections.count > 2 ? sections[2] : "").split(separator: ",").map(String.init)
-        let jsFlag = sections.count > 3 ? sections[3] : ""
-        lastChromeJSError = (jsFlag == "JS_DISABLED")
-
-        return (hitRecords, checkedIDs)
+        lastChromeJSError = sawJSError
+        return (hits, checked)
     }
 
-    /// Fast batch metadata read (~25 ms, never wakes sleeping tabs) to find active tabs + media-domain tabs.
+    /// Fast batch metadata read (~20 ms, never wakes sleeping tabs) across real GUI Chrome instances.
     private func chromePriorityTabIDs() -> [String] {
-        guard isRunning("Google Chrome") else { return [] }
-        let script = """
-        set out to ""
-        tell application "Google Chrome"
-            repeat with w in windows
-                try
-                    set actId to (id of active tab of w) as string
-                    set out to out & actId & "\u{1F}ACTIVE\u{1E}"
-                    set idList to id of every tab of w
-                    set urlList to URL of every tab of w
-                    repeat with i from 1 to count of idList
-                        set tid to (item i of idList) as string
-                        set u to (item i of urlList) as string
-                        set out to out & tid & "\u{1F}" & u & "\u{1E}"
-                    end repeat
-                end try
-            end repeat
-        end tell
-        return out
-        """
-        guard let raw = osa(script).output else { return [] }
+        let chromes = regularChromeProcesses()
+        guard !chromes.isEmpty else { return [] }
+
         let now = Date()
         sleepyTabs = sleepyTabs.filter { now.timeIntervalSince($0.value) < 1800 }
+
         var ordered: [String] = []
         var seen = Set<String>()
-        func add(_ id: String) {
-            if !id.isEmpty, seen.insert(id).inserted { ordered.append(id) }
+        func add(_ key: String) {
+            if !key.isEmpty, seen.insert(key).inserted { ordered.append(key) }
         }
-        for id in lastMediaTabs { add(id) }
-        for rec in raw.split(separator: "\u{1E}") {
-            let cols = rec.split(separator: "\u{1F}", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
-            guard cols.count == 2 else { continue }
-            let tid = cols[0], val = cols[1].lowercased()
-            if val == "active" {
-                add(tid)
-            } else if sleepyTabs[tid] == nil && mediaHosts.contains(where: { val.contains($0) }) {
-                add(tid)
+        for key in lastMediaTabs { add(key) }
+
+        for app in chromes {
+            let pid = app.processIdentifier
+            guard let sb = SBApplication(processIdentifier: pid) else { continue }
+            let errDelegate = ChromeSBErrorDelegate()
+            sb.delegate = errDelegate
+            sb.timeout = 60
+
+            let chrome = unsafeBitCast(sb, to: SBChromeApplication.self)
+            guard let windows = chrome.windows else { continue }
+
+            for w in windows {
+                let win = unsafeBitCast(w as AnyObject, to: SBChromeWindow.self)
+                if let active = win.activeTab, let activeKey = chromeTabKey(pid: pid, rawID: active.id) {
+                    add(activeKey)
+                }
+                guard let tabs = win.tabs else { continue }
+                let rawIDs = tabs.array(byApplying: NSSelectorFromString("id"))
+                let rawURLs = (tabs.array(byApplying: NSSelectorFromString("URL")) as? [String]) ?? []
+                let count = min(rawIDs.count, rawURLs.count)
+                for i in 0..<count {
+                    guard let key = chromeTabKey(pid: pid, rawID: rawIDs[i]) else { continue }
+                    let url = rawURLs[i].lowercased()
+                    if sleepyTabs[key] == nil && mediaHosts.contains(where: { url.contains($0) }) {
+                        add(key)
+                    }
+                }
             }
         }
         return ordered

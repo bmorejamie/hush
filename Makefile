@@ -1,9 +1,10 @@
 APP_NAME := Hush
-VERSION  := 1.0.3
+VERSION  := 1.0.4
 DIST     := dist
 APP_DIR  := $(DIST)/$(APP_NAME).app
 ZIP_FILE := $(DIST)/$(APP_NAME)-$(VERSION).zip
 INSTALL_DIR := $(HOME)/Applications
+SIGN_IDENTITY ?= -
 
 .PHONY: app install zip clean
 
@@ -13,7 +14,7 @@ app:
 	mkdir -p "$(APP_DIR)/Contents/MacOS" "$(APP_DIR)/Contents/Resources"
 	cp .build/release/Hush "$(APP_DIR)/Contents/MacOS/Hush"
 	cp Resources/Info.plist "$(APP_DIR)/Contents/Info.plist"
-	codesign --force --deep -s - "$(APP_DIR)"
+	codesign --force --deep --sign "$(SIGN_IDENTITY)" --identifier dev.jjux.hush "$(APP_DIR)"
 	@echo "Built $(APP_DIR)"
 
 install: app
